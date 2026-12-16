@@ -1,0 +1,9 @@
+id: genai-handlers-use-storage-error-helper
+language: Rust
+severity: error
+message: Route GenAI handler storage errors through the shared storage_error helper.
+note: An inline storage-error tuple repeats the handler boilerplate and drifts from the shared error mapping.
+files:
+  - crates/otelite-api/src/api/genai/**/*.rs
+rule:
+  pattern: (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse::storage_error($$ARGS)))
