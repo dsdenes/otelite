@@ -1,0 +1,19 @@
+id: agent-token-usage-pricing-helper
+language: Rust
+severity: error
+message: Convert AgentTokenUsage to pricing TokenUsage through AgentTokenUsage::pricing_usage.
+note: Rebuilding the pricing TokenUsage by hand bills reasoning inconsistently across rollups.
+files:
+  - crates/otelite-core/src/**/*.rs
+rule:
+  all:
+    - any:
+        - pattern: 'TokenUsage { input: $T.input, output: $T.output + $T.reasoning, cache_creation: $T.cache_write, cache_read: $T.cache_read }'
+        - pattern: 'crate::pricing::TokenUsage { input: $T.input, output: $T.output + $T.reasoning, cache_creation: $T.cache_write, cache_read: $T.cache_read }'
+    - not:
+        inside:
+          kind: function_item
+          has:
+            field: name
+            regex: ^pricing_usage$
+          stopBy: end

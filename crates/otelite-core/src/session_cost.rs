@@ -86,22 +86,13 @@ pub fn build_session_costs_with_quality(
     pricing_db: &crate::pricing::PricingDatabase,
     quality_map: &std::collections::HashMap<String, crate::api::SessionQuality>,
 ) -> Vec<crate::api::SessionCost> {
-    use crate::pricing::TokenUsage;
-
-    let pricing_usage = |tokens: &crate::api::AgentTokenUsage| TokenUsage {
-        input: tokens.input,
-        output: tokens.output + tokens.reasoning,
-        cache_creation: tokens.cache_write,
-        cache_read: tokens.cache_read,
-    };
-
     let mut out: Vec<crate::api::SessionCost> = rows
         .into_iter()
         .map(|row| {
             let mut estimated: Option<f64> = None;
             for (model, tokens) in &row.models {
                 if let Some(cost) = pricing_db
-                    .compute_cost(Some(model.as_str()), pricing_usage(tokens), None)
+                    .compute_cost(Some(model.as_str()), tokens.pricing_usage(), None)
                     .cost
                 {
                     estimated = Some(estimated.unwrap_or(0.0) + cost);

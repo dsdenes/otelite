@@ -1,0 +1,37 @@
+id: agent-token-usage-accumulate-helper
+language: Rust
+severity: error
+message: Sum AgentTokenUsage fields through AgentTokenUsage::accumulate.
+note: Reimplementing the five-field sum drifts from the shared token accumulator.
+files:
+  - crates/otelite-core/src/**/*.rs
+rule:
+  all:
+    - kind: block
+    - has:
+        kind: compound_assignment_expr
+        pattern: $A.input += $B.input
+        stopBy: end
+    - has:
+        kind: compound_assignment_expr
+        pattern: $A.output += $B.output
+        stopBy: end
+    - has:
+        kind: compound_assignment_expr
+        pattern: $A.cache_read += $B.cache_read
+        stopBy: end
+    - has:
+        kind: compound_assignment_expr
+        pattern: $A.cache_write += $B.cache_write
+        stopBy: end
+    - has:
+        kind: compound_assignment_expr
+        pattern: $A.reasoning += $B.reasoning
+        stopBy: end
+    - not:
+        inside:
+          kind: function_item
+          has:
+            field: name
+            regex: ^accumulate$
+          stopBy: end
