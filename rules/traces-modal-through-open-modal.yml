@@ -1,0 +1,14 @@
+id: traces-modal-through-open-modal
+language: JavaScript
+severity: error
+message: Build trace overlays through openModal instead of an inline fixed overlay.
+note: An inline fixed overlay duplicates the shared box styling and close/backdrop dismiss wiring.
+files:
+  - crates/otelite-api/static/js/**/*.js
+ignores:
+  - crates/otelite-api/static/js/traces_modal.js
+rule:
+  pattern: $EL.style.cssText = $STYLE
+constraints:
+  STYLE:
+    regex: "position: fixed; inset: 0; z-index: 9999"

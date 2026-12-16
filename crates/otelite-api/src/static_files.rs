@@ -69,6 +69,70 @@ fn get_static_file(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../static/js/traces.js"),
             "application/javascript; charset=utf-8",
         )),
+        "js/traces_view_methods.js" => Some((
+            include_bytes!("../static/js/traces_view_methods.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_shell.js" => Some((
+            include_bytes!("../static/js/traces_shell.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_span_tree.js" => Some((
+            include_bytes!("../static/js/traces_span_tree.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_genai_render.js" => Some((
+            include_bytes!("../static/js/traces_genai_render.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_attribute_render.js" => Some((
+            include_bytes!("../static/js/traces_attribute_render.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_span_detail.js" => Some((
+            include_bytes!("../static/js/traces_span_detail.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_collapse.js" => Some((
+            include_bytes!("../static/js/traces_collapse.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/session_report.js" => Some((
+            include_bytes!("../static/js/session_report.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/session_context.js" => Some((
+            include_bytes!("../static/js/session_context.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/session_diagnose.js" => Some((
+            include_bytes!("../static/js/session_diagnose.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_format.js" => Some((
+            include_bytes!("../static/js/traces_format.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_modal.js" => Some((
+            include_bytes!("../static/js/traces_modal.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_events.js" => Some((
+            include_bytes!("../static/js/traces_events.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_list.js" => Some((
+            include_bytes!("../static/js/traces_list.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_filters.js" => Some((
+            include_bytes!("../static/js/traces_filters.js"),
+            "application/javascript; charset=utf-8",
+        )),
+        "js/traces_detail.js" => Some((
+            include_bytes!("../static/js/traces_detail.js"),
+            "application/javascript; charset=utf-8",
+        )),
         "js/metrics.js" => Some((
             include_bytes!("../static/js/metrics.js"),
             "application/javascript; charset=utf-8",
