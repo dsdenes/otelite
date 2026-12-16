@@ -56,6 +56,23 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  ast-grep:
+    name: ast-grep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: stable
+
+      - name: Install ast-grep
+        run: cargo install ast-grep --locked --version 0.50.0
+
+      - name: Run ast-grep scan
+        run: ast-grep scan
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -242,7 +259,7 @@ jobs:
 
   ci-success:
     name: CI Success
-    needs: [format, lint, test, coverage, security]
+    needs: [format, lint, ast-grep, test, coverage, security]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -250,6 +267,7 @@ jobs:
         run: |
           if [[ "${{ needs.format.result }}" != "success" ]] || \
              [[ "${{ needs.lint.result }}" != "success" ]] || \
+             [[ "${{ needs.ast-grep.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.coverage.result }}" != "success" ]] || \
              [[ "${{ needs.security.result }}" != "success" ]]; then
