@@ -145,9 +145,14 @@ fn claude_fallback(model: &str) -> Option<&'static FallbackEntry> {
 
 /// Return whether a Claude family name occurs as a complete model-name token.
 ///
+/// Accepts numeric versions, including Vertex `@date` and `-vN@date` suffixes.
 /// The fallback rates are deliberately coarse, so partial matches such as
 /// `not-an-opus-model` must not produce an authoritative estimate.
 fn has_claude_family_token(model: &str, family: &str) -> bool {
+    fn is_digits(value: &str) -> bool {
+        !value.is_empty() && value.chars().all(|character| character.is_ascii_digit())
+    }
+
     model.match_indices(family).any(|(start, _)| {
         let before = model[..start].chars().next_back();
         let suffix = &model[start + family.len()..];
@@ -157,10 +162,16 @@ fn has_claude_family_token(model: &str, family: &str) -> bool {
             .is_some_and(|version| {
                 version.starts_with(|character: char| character.is_ascii_digit())
             });
+        let vertex_versioned = suffix.strip_prefix('@').is_some_and(is_digits)
+            || suffix.strip_prefix("-v").is_some_and(|rest| {
+                rest.split_once('@')
+                    .is_some_and(|(version, date)| is_digits(version) && is_digits(date))
+            });
         !before.is_some_and(|character| character.is_ascii_alphanumeric())
             && (suffix.is_empty()
                 || suffix.starts_with(|character: char| character.is_ascii_digit())
-                || versioned)
+                || versioned
+                || vertex_versioned)
     })
 }
 
@@ -407,6 +418,40 @@ mod tests {
         let result = db.compute_cost(Some("not-an-opus-model"), u(1_000_000, 0), None);
         assert_eq!(result.source, CostSource::None);
         assert!(result.cost.is_none());
+    }
+
+    #[test]
+    fn claude_fallback_matches_vertex_model_ids() {
+        let db = PricingDatabase::empty();
+        let cases = [
+            ("claude-3-7-sonnet@20250219", 18.0),
+            ("claude-3-5-sonnet-v2@20241022", 18.0),
+            ("claude-3-opus@20240229", 90.0),
+        ];
+        for (model, expected_cost) in cases {
+            let result = db.compute_cost(Some(model), u(1_000_000, 1_000_000), None);
+            assert_eq!(result.source, CostSource::Fallback, "model {model}");
+            let cost = result.cost.unwrap();
+            assert!(
+                (cost - expected_cost).abs() < 1e-9,
+                "model {model}: got {cost}, expected {expected_cost}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_fallback_rejects_malformed_vertex_suffixes() {
+        let db = PricingDatabase::empty();
+        for model in [
+            "claude-sonnet@",
+            "claude-sonnet@2024x",
+            "claude-sonnet-v2",
+            "claude-sonnet-v2@2024x",
+        ] {
+            let result = db.compute_cost(Some(model), u(1_000_000, 0), None);
+            assert_eq!(result.source, CostSource::None, "model {model}");
+            assert!(result.cost.is_none(), "model {model}");
+        }
     }
 
     #[test]
