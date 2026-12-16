@@ -15,6 +15,7 @@ have to work around), not implementation detail.
 
 - Spans with an empty or blank model name no longer receive a fabricated LiteLLM cost; unknown models now report no cost instead of pricing against an arbitrary pricing entry.
 - Estimate costs for Vertex-deployed Claude model IDs with `@date` and `-vN@date` suffixes when LiteLLM has no matching price, instead of showing no cost.
+- `/api/genai/cache_economics` now reports fallback savings instead of missing or zero savings for models that have a zero-rate LiteLLM entry.
 
 ## [0.1.163] - 2026-12-16
 

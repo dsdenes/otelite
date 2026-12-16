@@ -273,6 +273,11 @@ impl PricingDatabase {
         best.map(|(_, v)| v)
     }
 
+    fn lookup_usable(&self, model: &str, system: Option<&str>) -> Option<&PricingEntry> {
+        self.lookup(model, system)
+            .filter(|entry| entry.input_cost_per_token > 0.0 || entry.output_cost_per_token > 0.0)
+    }
+
     /// Compute cost for a single LLM call.
     ///
     /// Matching order:
@@ -293,22 +298,20 @@ impl PricingDatabase {
         if pricing_model.trim().is_empty() {
             return CostResult::none(None, system);
         }
-        if let Some(entry) = self.lookup(pricing_model, system) {
-            if entry.input_cost_per_token > 0.0 || entry.output_cost_per_token > 0.0 {
-                let cct = entry
-                    .cache_creation_input_token_cost
-                    .unwrap_or(entry.input_cost_per_token);
-                let crt = entry.cache_read_input_token_cost.unwrap_or(0.0);
-                let cost = (usage.input as f64) * entry.input_cost_per_token
-                    + (usage.output as f64) * entry.output_cost_per_token
-                    + (usage.cache_creation as f64) * cct
-                    + (usage.cache_read as f64) * crt;
-                return CostResult {
-                    cost: Some(cost),
-                    source: CostSource::Litellm,
-                    reason: None,
-                };
-            }
+        if let Some(entry) = self.lookup_usable(pricing_model, system) {
+            let cct = entry
+                .cache_creation_input_token_cost
+                .unwrap_or(entry.input_cost_per_token);
+            let crt = entry.cache_read_input_token_cost.unwrap_or(0.0);
+            let cost = (usage.input as f64) * entry.input_cost_per_token
+                + (usage.output as f64) * entry.output_cost_per_token
+                + (usage.cache_creation as f64) * cct
+                + (usage.cache_read as f64) * crt;
+            return CostResult {
+                cost: Some(cost),
+                source: CostSource::Litellm,
+                reason: None,
+            };
         }
 
         if let Some(fb) = claude_fallback(pricing_model) {
@@ -353,7 +356,7 @@ impl PricingDatabase {
         if pricing_model.trim().is_empty() {
             return CostResult::none(None, system);
         }
-        if let Some(entry) = self.lookup(pricing_model, system) {
+        if let Some(entry) = self.lookup_usable(pricing_model, system) {
             let Some(crt) = entry.cache_read_input_token_cost else {
                 let reason = Some(format!("no cache-read price for {pricing_model}"));
                 return CostResult {
@@ -626,6 +629,20 @@ mod tests {
         let db = PricingDatabase::from_litellm_json(json).unwrap();
         let result = db.compute_cost(Some("claude-sonnet-4"), u(1_000_000, 0), None);
         assert_eq!(result.source, CostSource::Fallback);
+    }
+
+    #[test]
+    fn cache_savings_zero_cost_entry_falls_through_to_fallback() {
+        let json = r#"{
+            "claude-sonnet-4": {
+                "input_cost_per_token": 0,
+                "output_cost_per_token": 0
+            }
+        }"#;
+        let db = PricingDatabase::from_litellm_json(json).unwrap();
+        let result = db.compute_cache_savings(Some("claude-sonnet-4"), 1_000_000, None);
+        assert_eq!(result.source, CostSource::Fallback);
+        assert!((result.cost.unwrap() - 2.70).abs() < 1e-9);
     }
 
     #[test]

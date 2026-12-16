@@ -1,0 +1,17 @@
+id: pricing-lookup-usable-only
+language: Rust
+severity: error
+message: Resolve pricing entries through PricingDatabase::lookup_usable so zero-rate entries fall through.
+note: Calling lookup directly reintroduces zero-rate entries that make cost and cache savings disagree.
+files:
+  - crates/**/*.rs
+rule:
+  all:
+    - pattern: self.lookup($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          has:
+            field: name
+            regex: ^lookup_usable$
+          stopBy: end

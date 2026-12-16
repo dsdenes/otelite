@@ -56,6 +56,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      - name: Run ast-grep rules
+        run: ast-grep scan
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
