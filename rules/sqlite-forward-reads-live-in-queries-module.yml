@@ -1,0 +1,9 @@
+id: sqlite-forward-reads-live-in-queries-module
+language: Rust
+severity: error
+message: Move read-query forwarding methods behind the forward_read! macro in sqlite/queries.rs.
+note: A forwarding wrapper in sqlite/mod.rs reintroduces the duplicated StorageBackend implementation this split removed.
+files:
+  - crates/otelite-storage/src/sqlite/mod.rs
+rule:
+  pattern: self.read_query($$$ARGS)
