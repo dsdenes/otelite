@@ -732,33 +732,10 @@ pub async fn get_session_chains(
     // same convention as session depth vs cost (#180). Unpriced models
     // leave the session unpriced (null, never zero).
     let pricing = state.pricing.snapshot().await;
-    let mut per_session_model: HashMap<(String, String), TokenUsage> = HashMap::new();
-    for r in &resp.rows {
-        let e = per_session_model
-            .entry((r.session_id.clone(), r.model.clone()))
-            .or_insert(TokenUsage {
-                input: 0,
-                output: 0,
-                cache_creation: 0,
-                cache_read: 0,
-            });
-        e.input += r.input_tokens;
-        e.output += r.output_tokens;
-        e.cache_creation += r.cache_creation_tokens;
-        e.cache_read += r.cache_read_tokens;
-    }
-    let mut costs: HashMap<String, Option<f64>> = HashMap::new();
-    for ((session_id, model), usage) in per_session_model {
-        let cr = pricing.db.compute_cost(Some(&model), usage, None);
-        let entry = costs.entry(session_id).or_insert(None);
-        if let Some(c) = cr.cost {
-            *entry = Some(entry.unwrap_or(0.0) + c);
-        }
-    }
 
-    Ok(Json(session_chain::build_chains(
+    Ok(Json(session_chain::build_chains_with_pricing(
         &resp.rows,
-        &costs,
         window_secs,
+        |model, usage: TokenUsage| pricing.db.compute_cost(Some(model), usage, None).cost,
     )))
 }

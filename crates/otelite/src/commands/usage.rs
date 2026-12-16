@@ -1293,44 +1293,23 @@ impl UsageCommand {
 
         // --session-chains (default 2 h chain window; a gap beyond it
         // marks a resumption, not a continuation)
-        let session_chains: Option<otelite_core::api::SessionChainsResponse> =
-            if self.session_chains {
-                let resp = storage
-                    .query_session_chain_storage(Some(start_time), Some(end_time))
-                    .await
-                    .map_err(|e| Error::ApiError(format!("Failed to query session_chains: {e}")))?;
-                use std::collections::HashMap;
-                // Price per (session, model), fold to per-session totals —
-                // the API handler's convention, so the CLI and web agree.
-                let mut per_sm: HashMap<(String, String), TokenUsage> = HashMap::new();
-                for r in &resp.rows {
-                    let e = per_sm
-                        .entry((r.session_id.clone(), r.model.clone()))
-                        .or_insert(TokenUsage {
-                            input: 0,
-                            output: 0,
-                            cache_creation: 0,
-                            cache_read: 0,
-                        });
-                    e.input += r.input_tokens;
-                    e.output += r.output_tokens;
-                    e.cache_creation += r.cache_creation_tokens;
-                    e.cache_read += r.cache_read_tokens;
-                }
-                let mut costs: HashMap<String, Option<f64>> = HashMap::new();
-                for ((session_id, model), usage) in per_sm {
-                    let cr = pricing_db.compute_cost(Some(&model), usage, None);
-                    let entry = costs.entry(session_id).or_insert(None);
-                    if let Some(c) = cr.cost {
-                        *entry = Some(entry.unwrap_or(0.0) + c);
-                    }
-                }
-                Some(otelite_core::session_chain::build_chains(
-                    &resp.rows, &costs, 7200,
-                ))
-            } else {
-                None
-            };
+        let session_chains: Option<otelite_core::api::SessionChainsResponse> = if self
+            .session_chains
+        {
+            let resp = storage
+                .query_session_chain_storage(Some(start_time), Some(end_time))
+                .await
+                .map_err(|e| Error::ApiError(format!("Failed to query session_chains: {e}")))?;
+            // Price per (session, model), fold to per-session totals —
+            // the API handler's convention, so the CLI and web agree.
+            Some(otelite_core::session_chain::build_chains_with_pricing(
+                &resp.rows,
+                7200,
+                |model, usage: TokenUsage| pricing_db.compute_cost(Some(model), usage, None).cost,
+            ))
+        } else {
+            None
+        };
 
         // --tool-failures
         let tool_failures: Option<otelite_core::api::ToolFailureRatesResponse> =

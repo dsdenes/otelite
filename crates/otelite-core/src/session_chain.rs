@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 use crate::api::{SessionChain, SessionChainSegment, SessionChainSpan, SessionChainsResponse};
+use crate::pricing::TokenUsage;
 
 /// Build session chains from per-span rows (#165).
 ///
@@ -90,6 +91,42 @@ pub fn build_chains(
     }
 }
 
+/// Build session chains while pricing each `(session, model)` group.
+///
+/// `cost_for_model` maps a model name and its aggregated usage across
+/// the session to an optional cost; a session's cost is the partial
+/// sum of its priced model groups — `None` when nothing is priced
+/// (never a fabricated zero).
+pub fn build_chains_with_pricing(
+    spans: &[SessionChainSpan],
+    window_secs: u64,
+    cost_for_model: impl Fn(&str, TokenUsage) -> Option<f64>,
+) -> SessionChainsResponse {
+    let mut per_session_model: HashMap<(String, String), TokenUsage> = HashMap::new();
+    for r in spans {
+        let e = per_session_model
+            .entry((r.session_id.clone(), r.model.clone()))
+            .or_insert(TokenUsage {
+                input: 0,
+                output: 0,
+                cache_creation: 0,
+                cache_read: 0,
+            });
+        e.input += r.input_tokens;
+        e.output += r.output_tokens;
+        e.cache_creation += r.cache_creation_tokens;
+        e.cache_read += r.cache_read_tokens;
+    }
+    let mut costs: HashMap<String, Option<f64>> = HashMap::new();
+    for ((session_id, model), usage) in per_session_model {
+        let entry = costs.entry(session_id).or_insert(None);
+        if let Some(c) = cost_for_model(&model, usage) {
+            *entry = Some(entry.unwrap_or(0.0) + c);
+        }
+    }
+    build_chains(spans, &costs, window_secs)
+}
+
 /// Group the span indices into per-session runs, preserving input
 /// order. The input must already be (session asc, start asc) — this
 /// only walks it once, so a mis-ordered input yields mis-grouped runs
@@ -112,10 +149,20 @@ mod tests {
     const SEC: i64 = 1_000_000_000;
 
     fn span(session: &str, tool: &str, start_s: i64, tokens: u64) -> SessionChainSpan {
+        span_with_model(session, tool, "test-model", start_s, tokens)
+    }
+
+    fn span_with_model(
+        session: &str,
+        tool: &str,
+        model: &str,
+        start_s: i64,
+        tokens: u64,
+    ) -> SessionChainSpan {
         SessionChainSpan {
             session_id: session.to_string(),
             tool: tool.to_string(),
-            model: "test-model".to_string(),
+            model: model.to_string(),
             start_time: start_s * SEC,
             input_tokens: tokens,
             output_tokens: 0,
@@ -251,5 +298,35 @@ mod tests {
     fn empty_input_has_no_chains() {
         let r = build_chains(&[], &cost(&[]), 7200);
         assert!(r.chains.is_empty());
+    }
+
+    #[test]
+    fn priced_chains_accumulate_costs_across_models_per_session() {
+        let spans = vec![
+            span_with_model("s1", "claude_code", "priced-a", 0, 2),
+            span_with_model("s1", "claude_code", "priced-a", 60, 1),
+            span_with_model("s1", "claude_code", "priced-b", 120, 3),
+            span_with_model("s2", "opencode", "priced-a", 0, 5),
+        ];
+        let r = build_chains_with_pricing(&spans, 7200, |model, usage| match model {
+            "priced-a" => Some(usage.input as f64 * 0.5),
+            "priced-b" => Some(usage.input as f64),
+            _ => None,
+        });
+        let by_id = |id: &str| r.chains.iter().find(|c| c.chain_id == id).unwrap();
+        // s1: priced-a aggregates to 3 input tokens ($1.50) plus
+        // priced-b's 3 tokens ($3.00).
+        assert_eq!(by_id("s1").total_cost_usd, Some(4.5));
+        assert_eq!(by_id("s2").total_cost_usd, Some(2.5));
+    }
+
+    #[test]
+    fn priced_chains_stay_unpriced_when_every_model_is_unpriced() {
+        let spans = vec![
+            span_with_model("s1", "claude_code", "unpriced-a", 0, 2),
+            span_with_model("s1", "claude_code", "unpriced-b", 60, 3),
+        ];
+        let r = build_chains_with_pricing(&spans, 7200, |_, _| None);
+        assert_eq!(r.chains[0].total_cost_usd, None);
     }
 }
