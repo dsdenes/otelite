@@ -177,12 +177,6 @@ impl Span {
         self
     }
 
-    /// Set the span kind
-    pub fn with_kind(mut self, kind: SpanKind) -> Self {
-        self.kind = kind;
-        self
-    }
-
     /// Add an attribute to the span
     pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.attributes.insert(key.into(), value.into());
