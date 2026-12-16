@@ -11,6 +11,10 @@ have to work around), not implementation detail.
 
 ## [Unreleased]
 
+### Fixed
+
+- Spans with an empty or blank model name no longer receive a fabricated LiteLLM cost; unknown models now report no cost instead of pricing against an arbitrary pricing entry.
+
 ## [0.1.163] - 2026-12-16
 
 ### Fixed

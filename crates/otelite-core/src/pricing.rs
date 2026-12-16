@@ -220,7 +220,7 @@ impl PricingDatabase {
     }
 
     fn lookup(&self, model: &str, system: Option<&str>) -> Option<&PricingEntry> {
-        if self.entries.is_empty() {
+        if model.trim().is_empty() || self.entries.is_empty() {
             return None;
         }
         let lower = model.to_ascii_lowercase();
@@ -279,6 +279,9 @@ impl PricingDatabase {
         };
 
         let pricing_model = pricing_model_name(model);
+        if pricing_model.trim().is_empty() {
+            return CostResult::none(None, system);
+        }
         if let Some(entry) = self.lookup(pricing_model, system) {
             if entry.input_cost_per_token > 0.0 || entry.output_cost_per_token > 0.0 {
                 let cct = entry
@@ -336,6 +339,9 @@ impl PricingDatabase {
         };
 
         let pricing_model = pricing_model_name(model);
+        if pricing_model.trim().is_empty() {
+            return CostResult::none(None, system);
+        }
         if let Some(entry) = self.lookup(pricing_model, system) {
             let Some(crt) = entry.cache_read_input_token_cost else {
                 let reason = Some(format!("no cache-read price for {pricing_model}"));
@@ -432,6 +438,31 @@ mod tests {
         let result = db.compute_cost(None, u(1, 1), Some("openai"));
         assert_eq!(result.source, CostSource::None);
         assert!(result.cost.is_none());
+    }
+
+    #[test]
+    fn empty_or_blank_model_returns_missing_model_without_pricing() {
+        let json = r#"{
+            "a": {
+                "input_cost_per_token": 1.0,
+                "output_cost_per_token": 1.0
+            },
+            "claude-sonnet-4-20260101": {
+                "input_cost_per_token": 3e-6,
+                "output_cost_per_token": 1.5e-5
+            }
+        }"#;
+        let db = PricingDatabase::from_litellm_json(json).unwrap();
+        for model in ["", "   ", "[1m]"] {
+            let result = db.compute_cost(Some(model), u(1_000_000, 1_000_000), None);
+            assert_eq!(result.source, CostSource::None, "model {model:?}");
+            assert_eq!(result.cost, None, "model {model:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("no pricing data (missing model)"),
+                "model {model:?}"
+            );
+        }
     }
 
     #[test]
@@ -623,5 +654,27 @@ mod tests {
         let db = PricingDatabase::empty();
         let result = db.compute_cache_savings(None, 1_000_000, None);
         assert!(result.cost.is_none());
+    }
+
+    #[test]
+    fn empty_or_blank_model_returns_no_cache_savings() {
+        let json = r#"{
+            "a": {
+                "input_cost_per_token": 1.0,
+                "output_cost_per_token": 1.0,
+                "cache_read_input_token_cost": 0.5
+            }
+        }"#;
+        let db = PricingDatabase::from_litellm_json(json).unwrap();
+        for model in ["", "   ", "[1m]"] {
+            let result = db.compute_cache_savings(Some(model), 1_000_000, None);
+            assert_eq!(result.source, CostSource::None, "model {model:?}");
+            assert_eq!(result.cost, None, "model {model:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("no pricing data (missing model)"),
+                "model {model:?}"
+            );
+        }
     }
 }
