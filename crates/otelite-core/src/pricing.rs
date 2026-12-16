@@ -284,7 +284,9 @@ impl PricingDatabase {
                 let cct = entry
                     .cache_creation_input_token_cost
                     .unwrap_or(entry.input_cost_per_token);
-                let crt = entry.cache_read_input_token_cost.unwrap_or(0.0);
+                let crt = entry
+                    .cache_read_input_token_cost
+                    .unwrap_or(entry.input_cost_per_token);
                 let cost = (usage.input as f64) * entry.input_cost_per_token
                     + (usage.output as f64) * entry.output_cost_per_token
                     + (usage.cache_creation as f64) * cct
@@ -487,6 +489,47 @@ mod tests {
         assert_eq!(result.source, CostSource::Litellm);
         // 1M × 3.75e-6 + 1M × 3e-7 = 3.75 + 0.3 = 4.05
         assert!((result.cost.unwrap() - 4.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn litellm_missing_cache_read_rate_charges_input_rate() {
+        let json = r#"{
+            "claude-sonnet-4": {
+                "input_cost_per_token": 2e-6,
+                "output_cost_per_token": 1e-5
+            }
+        }"#;
+        let db = PricingDatabase::from_litellm_json(json).unwrap();
+        let usage = TokenUsage {
+            input: 0,
+            output: 0,
+            cache_creation: 0,
+            cache_read: 1_000_000,
+        };
+        let result = db.compute_cost(Some("claude-sonnet-4"), usage, None);
+        assert_eq!(result.source, CostSource::Litellm);
+        assert!((result.cost.unwrap() - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn litellm_explicit_cache_read_rate_charges_read_tokens() {
+        let json = r#"{
+            "claude-sonnet-4": {
+                "input_cost_per_token": 2e-6,
+                "output_cost_per_token": 1e-5,
+                "cache_read_input_token_cost": 3e-7
+            }
+        }"#;
+        let db = PricingDatabase::from_litellm_json(json).unwrap();
+        let usage = TokenUsage {
+            input: 0,
+            output: 0,
+            cache_creation: 0,
+            cache_read: 1_000_000,
+        };
+        let result = db.compute_cost(Some("claude-sonnet-4"), usage, None);
+        assert_eq!(result.source, CostSource::Litellm);
+        assert!((result.cost.unwrap() - 0.3).abs() < 1e-6);
     }
 
     #[test]
