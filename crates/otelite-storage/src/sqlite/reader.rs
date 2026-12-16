@@ -1021,6 +1021,7 @@ struct TokenExprs {
     output: String,
     cache_creation: String,
     cache_read: String,
+    reasoning: String,
     /// Model label across common spellings (request model preferred, response
     /// model only as a fallback for spans that carry no request model at all).
     model: String,
@@ -1057,6 +1058,10 @@ fn token_exprs() -> TokenExprs {
             "attributes",
             semconv::CACHE_READ_TOKEN_KEYS,
             "INTEGER",
+        ),
+        reasoning: format!(
+            "CAST(json_extract(attributes, '$.\"{}\"') AS INTEGER)",
+            semconv::REASONING_TOKEN_KEYS[0]
         ),
         model: semconv::coalesce_extract("attributes", semconv::MODEL_KEYS),
         // Filled below once `model` and `system` exist.
@@ -2575,15 +2580,30 @@ pub fn query_top_spans(
     Ok(rows)
 }
 
-pub fn query_top_sessions(
+struct TopUsageGroup {
+    group_id: String,
+    request_count: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    total_tokens: u64,
+    models: Vec<(String, otelite_core::api::AgentTokenUsage)>,
+}
+
+fn query_top_usage_groups(
     conn: &Connection,
-    start_time: Option<i64>,
-    end_time: Option<i64>,
+    query_name: &str,
+    group_expr: &str,
     filters: &GenAiFilters,
-    limit: usize,
-) -> Result<Vec<otelite_core::api::SessionCostRow>> {
+    window: (Option<i64>, Option<i64>, usize),
+) -> Result<Vec<TopUsageGroup>> {
+    use otelite_core::api::AgentTokenUsage;
+
+    let (start_time, end_time, limit) = window;
     let exprs = token_exprs();
-    let mut where_clause = format!("WHERE {} AND session_id IS NOT NULL", exprs.llm_span_guard);
+    let mut where_clause = format!(
+        "WHERE {} AND {group_expr} IS NOT NULL",
+        exprs.llm_span_guard
+    );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
     if let Some(start) = start_time {
@@ -2597,51 +2617,168 @@ pub fn query_top_sessions(
     push_scope(&mut where_clause, &mut params, filters.span_scope());
 
     let sql = format!(
-        "SELECT
-            json_extract(attributes, '$.\"session.id\"') as session_id,
-            COUNT(*) as request_count,
-            SUM(COALESCE({input}, 0)) as input_tokens,
-            SUM(COALESCE({output}, 0)) as output_tokens,
-            SUM(COALESCE({input}, 0) + COALESCE({output}, 0) + COALESCE({cache_creation}, 0) + COALESCE({cache_read}, 0)) as total_tokens
-        FROM spans
-        {where_clause}
-        GROUP BY session_id
-        ORDER BY total_tokens DESC
-        LIMIT ?",
+        "WITH scoped AS (
+            SELECT
+                {group_expr} AS group_id,
+                COALESCE({model}, '(unknown)') AS model,
+                COALESCE({input}, 0) AS input_tokens,
+                COALESCE({output}, 0) AS output_tokens,
+                COALESCE({cache_creation}, 0) AS cache_creation_tokens,
+                COALESCE({cache_read}, 0) AS cache_read_tokens,
+                COALESCE({reasoning}, 0) AS reasoning_tokens
+            FROM spans
+            {where_clause}
+        ),
+        top_groups AS (
+            SELECT
+                group_id,
+                COUNT(*) AS request_count,
+                SUM(input_tokens) AS input_tokens,
+                SUM(output_tokens) AS output_tokens,
+                SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) AS total_tokens
+            FROM scoped
+            GROUP BY group_id
+            ORDER BY total_tokens DESC
+            LIMIT ?
+        ),
+        per_model AS (
+            SELECT
+                group_id,
+                model,
+                SUM(input_tokens) AS input_tokens,
+                SUM(output_tokens) AS output_tokens,
+                SUM(cache_creation_tokens) AS cache_creation_tokens,
+                SUM(cache_read_tokens) AS cache_read_tokens,
+                SUM(reasoning_tokens) AS reasoning_tokens
+            FROM scoped
+            WHERE group_id IN (SELECT group_id FROM top_groups)
+            GROUP BY group_id, model
+        )
+        SELECT
+            t.group_id,
+            t.request_count,
+            t.input_tokens,
+            t.output_tokens,
+            t.total_tokens,
+            m.model,
+            m.input_tokens,
+            m.output_tokens,
+            m.cache_creation_tokens,
+            m.cache_read_tokens,
+            m.reasoning_tokens
+        FROM top_groups t
+        LEFT JOIN per_model m ON m.group_id = t.group_id
+        ORDER BY t.total_tokens DESC, t.group_id, m.model",
+        group_expr = group_expr,
+        model = exprs.model,
         input = exprs.input,
         output = exprs.output,
         cache_creation = exprs.cache_creation,
         cache_read = exprs.cache_read,
+        reasoning = exprs.reasoning,
+        where_clause = where_clause,
     );
 
     params.push(Box::new(limit as i64));
     let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
 
     let mut stmt = conn.prepare(&sql).map_err(|e| {
-        StorageError::QueryError(format!("Failed to prepare top_sessions query: {}", e))
+        StorageError::QueryError(format!("Failed to prepare {query_name} query: {e}"))
     })?;
 
-    let rows = stmt
+    let mapped = stmt
         .query_map(param_refs.as_slice(), |row| {
-            Ok(otelite_core::api::SessionCostRow {
-                session_id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                request_count: row.get::<_, i64>(1)? as u64,
-                input_tokens: row.get::<_, i64>(2)? as u64,
-                output_tokens: row.get::<_, i64>(3)? as u64,
-                total_tokens: row.get::<_, i64>(4)? as u64,
-                cost: None,
-                cost_source: None,
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, i64>(2)? as u64,
+                row.get::<_, i64>(3)? as u64,
+                row.get::<_, i64>(4)? as u64,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+            ))
         })
         .map_err(|e| {
-            StorageError::QueryError(format!("Failed to execute top_sessions query: {}", e))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| {
-            StorageError::QueryError(format!("Failed to parse top_sessions results: {}", e))
+            StorageError::QueryError(format!("Failed to execute {query_name} query: {e}"))
         })?;
 
-    Ok(rows)
+    let mut out: Vec<TopUsageGroup> = Vec::new();
+    for row in mapped {
+        let (
+            group_id,
+            request_count,
+            input_tokens,
+            output_tokens,
+            total_tokens,
+            model,
+            model_input,
+            model_output,
+            model_cache_creation,
+            model_cache_read,
+            model_reasoning,
+        ) = row.map_err(|e| {
+            StorageError::QueryError(format!("Failed to parse {query_name} results: {e}"))
+        })?;
+
+        if out.last().is_none_or(|group| group.group_id != group_id) {
+            out.push(TopUsageGroup {
+                group_id: group_id.clone(),
+                request_count,
+                input_tokens,
+                output_tokens,
+                total_tokens,
+                models: Vec::new(),
+            });
+        }
+        if let Some(model) = model {
+            if let Some(group) = out.last_mut() {
+                group.models.push((
+                    model,
+                    AgentTokenUsage {
+                        input: model_input.unwrap_or(0).max(0) as u64,
+                        output: model_output.unwrap_or(0).max(0) as u64,
+                        cache_read: model_cache_read.unwrap_or(0).max(0) as u64,
+                        cache_write: model_cache_creation.unwrap_or(0).max(0) as u64,
+                        reasoning: model_reasoning.unwrap_or(0).max(0) as u64,
+                    },
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn query_top_sessions(
+    conn: &Connection,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+    filters: &GenAiFilters,
+    limit: usize,
+) -> Result<Vec<otelite_core::api::SessionCostRow>> {
+    let groups = query_top_usage_groups(
+        conn,
+        "top_sessions",
+        "json_extract(attributes, '$.\"session.id\"')",
+        filters,
+        (start_time, end_time, limit),
+    )?;
+    Ok(groups
+        .into_iter()
+        .map(|group| otelite_core::api::SessionCostRow {
+            session_id: group.group_id,
+            request_count: group.request_count,
+            input_tokens: group.input_tokens,
+            output_tokens: group.output_tokens,
+            total_tokens: group.total_tokens,
+            cost: None,
+            cost_source: None,
+            models: group.models,
+        })
+        .collect())
 }
 
 /// Per-session context composition (#113, option B — derived from
@@ -2892,71 +3029,26 @@ pub fn query_top_conversations(
     filters: &GenAiFilters,
     limit: usize,
 ) -> Result<Vec<otelite_core::api::ConversationCostRow>> {
-    let exprs = token_exprs();
-    let conversation_id_expr = "json_extract(attributes, '$.\"gen_ai.conversation.id\"')";
-    let mut where_clause = format!(
-        "WHERE {} AND {} IS NOT NULL",
-        exprs.llm_span_guard, conversation_id_expr
-    );
-    let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-    if let Some(start) = start_time {
-        where_clause.push_str(" AND start_time >= ?");
-        params.push(Box::new(start));
-    }
-    if let Some(end) = end_time {
-        where_clause.push_str(" AND start_time <= ?");
-        params.push(Box::new(end));
-    }
-    push_scope(&mut where_clause, &mut params, filters.span_scope());
-
-    let sql = format!(
-        "SELECT
-            {conv_id} as conversation_id,
-            COUNT(*) as request_count,
-            SUM(COALESCE({input}, 0)) as input_tokens,
-            SUM(COALESCE({output}, 0)) as output_tokens,
-            SUM(COALESCE({input}, 0) + COALESCE({output}, 0) + COALESCE({cache_creation}, 0) + COALESCE({cache_read}, 0)) as total_tokens
-        FROM spans
-        {where_clause}
-        GROUP BY conversation_id
-        ORDER BY total_tokens DESC
-        LIMIT ?",
-        conv_id = conversation_id_expr,
-        input = exprs.input,
-        output = exprs.output,
-        cache_creation = exprs.cache_creation,
-        cache_read = exprs.cache_read,
-    );
-
-    params.push(Box::new(limit as i64));
-    let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-
-    let mut stmt = conn.prepare(&sql).map_err(|e| {
-        StorageError::QueryError(format!("Failed to prepare top_conversations query: {}", e))
-    })?;
-
-    let rows = stmt
-        .query_map(param_refs.as_slice(), |row| {
-            Ok(otelite_core::api::ConversationCostRow {
-                conversation_id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                request_count: row.get::<_, i64>(1)? as u64,
-                input_tokens: row.get::<_, i64>(2)? as u64,
-                output_tokens: row.get::<_, i64>(3)? as u64,
-                total_tokens: row.get::<_, i64>(4)? as u64,
-                cost: None,
-                cost_source: None,
-            })
+    let groups = query_top_usage_groups(
+        conn,
+        "top_conversations",
+        "json_extract(attributes, '$.\"gen_ai.conversation.id\"')",
+        filters,
+        (start_time, end_time, limit),
+    )?;
+    Ok(groups
+        .into_iter()
+        .map(|group| otelite_core::api::ConversationCostRow {
+            conversation_id: group.group_id,
+            request_count: group.request_count,
+            input_tokens: group.input_tokens,
+            output_tokens: group.output_tokens,
+            total_tokens: group.total_tokens,
+            cost: None,
+            cost_source: None,
+            models: group.models,
         })
-        .map_err(|e| {
-            StorageError::QueryError(format!("Failed to execute top_conversations query: {}", e))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| {
-            StorageError::QueryError(format!("Failed to parse top_conversations results: {}", e))
-        })?;
-
-    Ok(rows)
+        .collect())
 }
 
 /// Finish-reason distribution across LLM spans and Claude Code api_response_body logs.

@@ -631,6 +631,8 @@ pub struct SessionCostRow {
     pub cost: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<String>,
+    #[serde(skip)]
+    pub models: Vec<(String, AgentTokenUsage)>,
 }
 
 /// Context composition for one session (#113, option B — derived, no new
@@ -732,6 +734,8 @@ pub struct ConversationCostRow {
     pub cost: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_source: Option<String>,
+    #[serde(skip)]
+    pub models: Vec<(String, AgentTokenUsage)>,
 }
 
 /// Distribution entry for a single finish reason

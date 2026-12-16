@@ -7,6 +7,7 @@ use axum::{
 use otelite_api::pricing_cache::PricingCache;
 use otelite_api::{DashboardConfig, DashboardServer};
 use otelite_core::api::{AgentRollupResponse, TokenUsageResponse};
+use otelite_core::pricing::{PricingDatabase, TokenUsage};
 use otelite_core::telemetry::log::{LogRecord, SeverityLevel};
 use otelite_core::telemetry::metric::{Metric, MetricType};
 use otelite_core::telemetry::trace::{Span, SpanKind, SpanStatus, StatusCode as SpanStatusCode};
@@ -1801,6 +1802,153 @@ async fn test_model_filter_scopes_top_spans() {
         .map(|x| x.as_str().unwrap().to_string())
         .collect();
     assert!(applied.iter().any(|d| d == "model"), "{applied:?}");
+}
+
+#[tokio::test]
+async fn test_top_sessions_and_conversations_include_costs() {
+    let (server, storage, _temp_dir) = setup_test_server().await;
+
+    let specs = [
+        (
+            "sp-single",
+            "s-single",
+            "c-single",
+            "claude-sonnet-5[1m]",
+            100,
+            50,
+            25,
+        ),
+        (
+            "sp-unpriced",
+            "s-unpriced",
+            "c-unpriced",
+            "unpriced-local-model",
+            1_000,
+            500,
+            0,
+        ),
+        (
+            "sp-mixed-priced",
+            "s-mixed",
+            "c-mixed",
+            "claude-sonnet-5[1m]",
+            200,
+            100,
+            0,
+        ),
+        (
+            "sp-mixed-unpriced",
+            "s-mixed",
+            "c-mixed",
+            "unpriced-local-model",
+            700,
+            50,
+            0,
+        ),
+    ];
+    let spans: Vec<_> = specs
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (span_id, session_id, conversation_id, model, input, output, reasoning))| {
+                let start = R0 + (i as i64 + 1) * 100_000_000;
+                let mut span = llm_request_span(span_id, model, start, 1_000, None);
+                span.attributes
+                    .insert("session.id".to_string(), session_id.to_string());
+                span.attributes.insert(
+                    "gen_ai.conversation.id".to_string(),
+                    conversation_id.to_string(),
+                );
+                span.attributes
+                    .insert("gen_ai.usage.input_tokens".to_string(), input.to_string());
+                span.attributes
+                    .insert("gen_ai.usage.output_tokens".to_string(), output.to_string());
+                span.attributes.insert(
+                    "gen_ai.usage.reasoning_tokens".to_string(),
+                    reasoning.to_string(),
+                );
+                span
+            },
+        )
+        .collect();
+    for span in &spans {
+        storage.write_span(span).await.unwrap();
+    }
+
+    let db = PricingDatabase::empty();
+    let expected_single = db
+        .compute_cost(
+            Some("claude-sonnet-5[1m]"),
+            TokenUsage {
+                input: 100,
+                output: 75,
+                ..Default::default()
+            },
+            None,
+        )
+        .cost
+        .unwrap();
+    let expected_mixed = db
+        .compute_cost(
+            Some("claude-sonnet-5[1m]"),
+            TokenUsage {
+                input: 200,
+                output: 100,
+                ..Default::default()
+            },
+            None,
+        )
+        .cost
+        .unwrap();
+
+    let app = server.build_router();
+    let endpoints = [
+        (
+            "/api/genai/top_sessions",
+            "session_id",
+            "s-single",
+            "s-unpriced",
+            "s-mixed",
+        ),
+        (
+            "/api/genai/top_conversations",
+            "conversation_id",
+            "c-single",
+            "c-unpriced",
+            "c-mixed",
+        ),
+    ];
+    for (path, id_field, single_id, unpriced_id, mixed_id) in endpoints {
+        let (status, v) = get_json(&app, &format!("{path}?start_time={R0}&end_time={R1}")).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {v}");
+        let rows = v["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{path} missing items: {v}"));
+        let find = |id: &str| {
+            rows.iter()
+                .find(|row| row[id_field] == id)
+                .unwrap_or_else(|| panic!("{path} missing {id}: {v}"))
+        };
+
+        let single = find(single_id);
+        assert_eq!(single["cost_source"], "fallback", "{path}: {single}");
+        assert!(
+            (single["cost"].as_f64().unwrap() - expected_single).abs() < 1e-12,
+            "{path}: {single}"
+        );
+        assert!(single.get("models").is_none(), "{path}: {single}");
+
+        let unpriced = find(unpriced_id);
+        assert!(unpriced.get("cost").is_none(), "{path}: {unpriced}");
+        assert_eq!(unpriced["cost_source"], "none", "{path}: {unpriced}");
+
+        let mixed = find(mixed_id);
+        assert_eq!(mixed["cost_source"], "fallback", "{path}: {mixed}");
+        assert!(
+            (mixed["cost"].as_f64().unwrap() - expected_mixed).abs() < 1e-12,
+            "{path}: {mixed}"
+        );
+    }
 }
 
 /// Issue #139: the default branch returns a `Vec`, i.e. a JSON array. #135

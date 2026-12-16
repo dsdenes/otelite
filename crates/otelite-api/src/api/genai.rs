@@ -7,14 +7,14 @@ use axum::{
     response::Json,
 };
 use otelite_core::api::{
-    AgentRolesResponse, AgentRollup, AgentRollupResponse, ConversationCostRow,
+    AgentRolesResponse, AgentRollup, AgentRollupResponse, AgentTokenUsage, ConversationCostRow,
     ConversationDepthStats, CostSeriesPoint, ErrorResponse, GenAiCapabilityResponse,
     LatencyPercentilesResponse, ProjectRollupResponse, ProviderMixResponse, ReasoningShareResponse,
     RequestParamProfile, RetrievalStats, RetryStats, SessionCostRow, TokenUsageResponse,
     ToolApprovalStats, TopSpan, TopSpanSort,
 };
 use otelite_core::filters::{GenAiFilters, FILTER_DIMENSIONS};
-use otelite_core::pricing::{PricingDatabase, TokenUsage};
+use otelite_core::pricing::{CostSource, PricingDatabase, TokenUsage};
 use serde::{Deserialize, Serialize};
 
 /// Every GenAI endpoint accepts the five filter-bar dimensions as query
@@ -567,29 +567,45 @@ pub async fn get_top_spans(
     }))
 }
 
+fn price_model_usage(
+    models: &[(String, AgentTokenUsage)],
+    db: &PricingDatabase,
+) -> (Option<f64>, CostSource) {
+    let mut total: Option<f64> = None;
+    let mut source = CostSource::None;
+    for (model, tokens) in models {
+        let usage = TokenUsage {
+            input: tokens.input,
+            output: tokens.output + tokens.reasoning,
+            cache_creation: tokens.cache_write,
+            cache_read: tokens.cache_read,
+        };
+        let result = db.compute_cost(Some(model.as_str()), usage, None);
+        if let Some(cost) = result.cost {
+            total = Some(total.unwrap_or(0.0) + cost);
+            if result.source == CostSource::Fallback {
+                source = CostSource::Fallback;
+            } else if source == CostSource::None {
+                source = result.source;
+            }
+        }
+    }
+    (total, source)
+}
+
 fn enrich_session_rows(rows: &mut [SessionCostRow], db: &PricingDatabase) {
     for row in rows {
-        let usage = TokenUsage {
-            input: row.input_tokens,
-            output: row.output_tokens,
-            ..Default::default()
-        };
-        let result = db.compute_cost(None, usage, None);
-        row.cost = result.cost;
-        row.cost_source = Some(result.source.as_str().to_string());
+        let (cost, source) = price_model_usage(&row.models, db);
+        row.cost = cost;
+        row.cost_source = Some(source.as_str().to_string());
     }
 }
 
 fn enrich_conversation_rows(rows: &mut [ConversationCostRow], db: &PricingDatabase) {
     for row in rows {
-        let usage = TokenUsage {
-            input: row.input_tokens,
-            output: row.output_tokens,
-            ..Default::default()
-        };
-        let result = db.compute_cost(None, usage, None);
-        row.cost = result.cost;
-        row.cost_source = Some(result.source.as_str().to_string());
+        let (cost, source) = price_model_usage(&row.models, db);
+        row.cost = cost;
+        row.cost_source = Some(source.as_str().to_string());
     }
 }
 
@@ -3847,5 +3863,65 @@ mod tests {
         assert!(!by_model_enabled(Some("yes")));
         assert!(!by_model_enabled(Some("2")));
         assert!(!by_model_enabled(None));
+    }
+
+    #[test]
+    fn price_model_usage_sums_priced_models_and_includes_reasoning() {
+        let db = PricingDatabase::empty();
+        let models = vec![
+            (
+                "claude-sonnet-5".to_string(),
+                AgentTokenUsage {
+                    input: 100,
+                    output: 50,
+                    cache_read: 0,
+                    cache_write: 0,
+                    reasoning: 25,
+                },
+            ),
+            (
+                "unpriced-local-model".to_string(),
+                AgentTokenUsage {
+                    input: 1_000,
+                    output: 500,
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        let expected = db
+            .compute_cost(
+                Some("claude-sonnet-5"),
+                TokenUsage {
+                    input: 100,
+                    output: 75,
+                    ..Default::default()
+                },
+                None,
+            )
+            .cost
+            .unwrap();
+        let (cost, source) = price_model_usage(&models, &db);
+
+        assert_eq!(cost, Some(expected));
+        assert_eq!(source, CostSource::Fallback);
+    }
+
+    #[test]
+    fn price_model_usage_is_none_when_no_model_is_priced() {
+        let db = PricingDatabase::empty();
+        let models = vec![(
+            "unpriced-local-model".to_string(),
+            AgentTokenUsage {
+                input: 1_000,
+                output: 500,
+                ..Default::default()
+            },
+        )];
+
+        let (cost, source) = price_model_usage(&models, &db);
+
+        assert_eq!(cost, None);
+        assert_eq!(source, CostSource::None);
     }
 }
